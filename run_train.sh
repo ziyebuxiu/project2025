@@ -1,0 +1,17 @@
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True accelerate launch run_clm_peft.py \
+    --model_name_or_path "/home/humengxi/models/deepseek-lite-v2" \
+    --dataset_name "wikitext" \
+    --dataset_config_name "wikitext-2-raw-v1" \
+    --per_device_train_batch_size 1 \
+    --per_device_eval_batch_size 1 \
+    --gradient_accumulation_steps 16 \
+    --block_size 2048 \
+    --learning_rate 2e-4 \
+    --num_train_epochs 1 \
+    --output_dir "./deepseek-lite-lora" \
+    --trust_remote_code \
+    --use_peft \
+    --lora_r 8 \
+    --lora_alpha 16 \
+    --with_tracking \
+    --report_to "tensorboard"
