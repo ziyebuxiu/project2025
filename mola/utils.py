@@ -36,6 +36,51 @@ def truncate_to_multiple(
     
     return trunc_tensors, truncate_cu_seqlens
 
+def pad_to_multiple(
+    tensors: Tuple[torch.Tensor],
+    cu_seqlens: torch.Tensor,
+    block_size: int,
+) -> Tuple[Tuple[torch.Tensor], torch.Tensor, torch.Tensor]:
+    seqlens = cu_seqlens[1:] - cu_seqlens[:-1]  # [B]
+    padded_seqlens = ((seqlens + block_size - 1) // block_size) * block_size  # [B]
+    total_padded_len = padded_seqlens.sum().item()
+
+    # 计算每个样本在pad后tensor中的起止位置
+    padded_offsets = torch.cat([
+        torch.zeros(1, dtype=torch.long, device=cu_seqlens.device),
+        padded_seqlens.cumsum(0)
+    ])  # [B+1]
+
+    # 计算每个样本在原始tensor中的起止位置
+    orig_offsets = cu_seqlens  # [B+1]
+
+    # 生成mask向量化
+    idx = torch.arange(total_padded_len, device=cu_seqlens.device)
+    # batch_id: 记录每个pad后位置属于哪个batch
+    batch_id = torch.bucketize(idx, padded_offsets, right=True) - 1  # [total_padded_len]
+    # 在每个pad区间内的位置
+    offset_in_batch = idx - padded_offsets[batch_id]
+    # 真实token的mask
+    mask = offset_in_batch < seqlens[batch_id]
+
+    # 向量化拷贝数据
+    padded_tensors = []
+    for t in tensors:
+        feature_shape = t.shape[1:]
+        padded_t = t.new_zeros((total_padded_len, *feature_shape))
+        # 计算每个原始token在pad后tensor中的目标位置
+        # 每个batch的原始token在pad后tensor中的偏移
+        src_idx = torch.arange(t.shape[0], device=cu_seqlens.device)
+        batch_id_of_token = torch.bucketize(src_idx, orig_offsets, right=True) - 1  # [total_token]
+        dst_idx = src_idx - orig_offsets[batch_id_of_token] + padded_offsets[batch_id_of_token]  # [total_token]
+        # 拷贝
+        padded_t[dst_idx] = t
+        padded_tensors.append(padded_t)
+
+    padded_cu_seqlens = padded_offsets  # [B+1]
+
+    return tuple(padded_tensors), padded_cu_seqlens, mask
+
 
 def custom_device_ctx(index: int):
     return torch.cuda.device(index)
