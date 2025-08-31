@@ -46,10 +46,14 @@ from transformers import (
 from transformers.utils import check_min_version, send_example_telemetry
 from transformers.utils.versions import require_version
 
+from transformers.models.llama.modeling_llama import LlamaForCausalLM
+
+from attn_patch import add_attn_patch_llama
+
 ## PEFT-MODIFICATION: 1. Import PEFT libraries
 from peft import LoraConfig, TaskType, get_peft_model, PeftModel, prepare_model_for_kbit_training
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = '2,3'
+os.environ["CUDA_VISIBLE_DEVICES"] = '0,1'
 
 # Will error if the minimal version of Transformers is not installed. Remove at your own risks.
 # check_min_version("4.54.0.dev0")
@@ -409,17 +413,17 @@ def main():
             from_tf=bool(".ckpt" in args.model_name_or_path),
             config=config,
             trust_remote_code=args.trust_remote_code,
-            # torch_dtype=torch.bfloat16,
-            # To save memory, you can load in 8-bit or 4-bit
-            # load_in_8bit=True,
-            # torch_dtype=torch.float16,
-            # device_map="auto" # device_map is handled by accelerator
+            torch_dtype=torch.bfloat16,
         )
-        model = prepare_model_for_kbit_training(model)
         # print(model)
     else:
         logger.info("Training new model from scratch")
         model = AutoModelForCausalLM.from_config(config, trust_remote_code=args.trust_remote_code)
+    
+    if isinstance(model, LlamaForCausalLM):
+        add_attn_patch_llama(model)
+    else:
+        raise NotImplementedError("Only Llama model is supported for now.")
 
     embedding_size = model.get_input_embeddings().weight.shape[0]
     if len(tokenizer) > embedding_size:
@@ -439,11 +443,6 @@ def main():
         )
         model = get_peft_model(model, peft_config)
         print_trainable_parameters(model) # Print the number of trainable parameters
-        # moe模型不兼容?
-        # if model.supports_gradient_checkpointing:
-        #     model.gradient_checkpointing_enable()
-        # else:
-        #     logger.warning("Model does not support gradient checkpointing.")
     else:
         logger.info("Not using PEFT. Performing full finetuning.")
 
@@ -559,7 +558,7 @@ def main():
         checkpointing_steps = int(checkpointing_steps)
 
     if args.with_tracking:
-        experiment_config = vars(args)
+        experiment_config = {k: v for k, v in vars(args).items() if isinstance(v, (int, float, str, bool, torch.Tensor))}
         experiment_config["lr_scheduler_type"] = experiment_config["lr_scheduler_type"].value
         accelerator.init_trackers("clm_no_trainer", experiment_config)
 
@@ -624,6 +623,7 @@ def main():
 
             if accelerator.sync_gradients:
                 progress_bar.update(1)
+                progress_bar.set_postfix_str(f"loss = {loss.detach().float():.4f}")
                 completed_steps += 1
 
             if isinstance(checkpointing_steps, int):
